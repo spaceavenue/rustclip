@@ -25,20 +25,44 @@ pub fn get_envp() -> *const *const c_char {
   ENVP.load(Ordering::Acquire).cast_const()
 }
 
+/// Outcome of [`get_env`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum EnvLookup {
+  Found,
+  Missing,
+  /// The value does not fit, `out` is left empty.
+  TooLong,
+}
+
 /// Fetch an environment variable into a `StringOnStack`.
-pub fn get_env<const N: usize>(key: &str, out: &mut StringOnStack<N>) -> bool {
+pub fn get_env<const N: usize>(key: &str, out: &mut StringOnStack<N>) -> EnvLookup {
   let envp = ENVP.load(Ordering::Acquire);
-  if !envp.is_null() && scan_envp(envp, key, out) {
-    return true;
+  if !envp.is_null() {
+    let found = scan_envp(envp, key, out);
+    if found != EnvLookup::Missing {
+      return found;
+    }
   }
   scan_proc_environ(key, out)
+}
+
+// copies a value into `out`, refusing to truncate it
+fn store<const N: usize>(val: &str, out: &mut StringOnStack<N>) -> EnvLookup {
+  out.clear();
+  out.push(val);
+  if out.len() == val.len() {
+    EnvLookup::Found
+  } else {
+    out.clear();
+    EnvLookup::TooLong
+  }
 }
 
 fn scan_envp<const N: usize>(
   mut cur: *const *const c_char,
   key: &str,
   out: &mut StringOnStack<N>,
-) -> bool {
+) -> EnvLookup {
   let key_bytes = key.as_bytes();
   while !cur.is_null() && !unsafe { *cur }.is_null() {
     let cstr = unsafe { CStr::from_ptr(*cur) };
@@ -47,18 +71,16 @@ fn scan_envp<const N: usize>(
       && bytes.get(key_bytes.len()) == Some(&b'=')
       && let Ok(val) = str::from_utf8(&bytes[key_bytes.len() + 1..])
     {
-      out.clear();
-      out.push(val);
-      return true;
+      return store(val, out);
     }
     cur = unsafe { cur.add(1) };
   }
-  false
+  EnvLookup::Missing
 }
 
-fn scan_proc_environ<const N: usize>(key: &str, out: &mut StringOnStack<N>) -> bool {
+fn scan_proc_environ<const N: usize>(key: &str, out: &mut StringOnStack<N>) -> EnvLookup {
   let Ok(fd) = open(c"/proc/self/environ", OFlags::RDONLY, Mode::empty()) else {
-    return false;
+    return EnvLookup::Missing;
   };
 
   let mut buf = [0u8; ENVIRON_BUF_SIZE];
@@ -73,6 +95,11 @@ fn scan_proc_environ<const N: usize>(key: &str, out: &mut StringOnStack<N>) -> b
     }
   }
 
+  // if the buffer filled up, the last entry may be cut short, so drop it
+  if total == buf.len() {
+    total = buf.iter().rposition(|&b| b == 0).unwrap_or(0);
+  }
+
   let key_bytes = key.as_bytes();
 
   for entry in buf[..total].split(|&b| b == 0) {
@@ -84,44 +111,43 @@ fn scan_proc_environ<const N: usize>(key: &str, out: &mut StringOnStack<N>) -> b
     };
 
     let Ok(val_str) = str::from_utf8(val) else {
-      return false;
+      return EnvLookup::Missing;
     };
 
-    out.clear();
-    out.push(val_str);
-    return true;
+    return store(val_str, out);
   }
 
-  false
+  EnvLookup::Missing
 }
 
 /// Resolves the Wayland socket path by checking `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR`.
-pub fn resolve_wayland_socket<const N: usize>(path: &mut StringOnStack<N>) -> bool {
-  let mut display = StringOnStack::<64>::new();
-  let mut runtime = StringOnStack::<64>::new();
-
-  let found_display = get_env("WAYLAND_DISPLAY", &mut display);
-  let found_runtime = get_env("XDG_RUNTIME_DIR", &mut runtime);
-  let display_str = if found_display {
-    display.as_str()
-  } else {
-    "wayland-0"
+/// Returns `false` if a needed variable is missing or the path would not fit.
+fn resolve_wayland_socket<const N: usize>(path: &mut StringOnStack<N>) -> bool {
+  let mut display = StringOnStack::<128>::new();
+  let display_str = match get_env("WAYLAND_DISPLAY", &mut display) {
+    EnvLookup::Found => display.as_str(),
+    EnvLookup::Missing => "wayland-0",
+    EnvLookup::TooLong => return false,
   };
 
   path.clear();
-  if display_str.starts_with('/') {
-    path.push(display_str);
-  } else {
-    if !found_runtime {
+  if !display_str.starts_with('/') {
+    let mut runtime = StringOnStack::<128>::new();
+    if get_env("XDG_RUNTIME_DIR", &mut runtime) != EnvLookup::Found {
       return false;
     }
     path.push(runtime.as_str());
     if !path.ends_with('/') {
       path.push("/");
     }
-    path.push(display_str);
+    // truncation here would leave off the separator
+    if path.len() < runtime.len() || !path.ends_with('/') {
+      return false;
+    }
   }
-  true
+  let dir_len = path.len();
+  path.push(display_str);
+  path.len() == dir_len + display_str.len()
 }
 
 /// Resolves the Wayland socket path and connects to it.

@@ -21,7 +21,7 @@ use crate::exit;
 use crate::fmt_lite::StringOnStack;
 use crate::io::{write_fd, write_stderr, write_stdout};
 use crate::mime::{
-  MAX_MIME_TYPES, MimeType, classify_offer_types, is_text_mime, mime_type_to_request,
+  MAX_MIME_TYPES, MimeType, classify_offer_types, is_text_mime, mime_type_to_request, to_mime_type,
 };
 use crate::syscall::{Fork, execvpe, fork};
 
@@ -246,6 +246,7 @@ impl State {
         Action::PrintAndExit => {
           if let Err(e) = stream_fd_to_stdout(read_fd) {
             e.write_diagnostic();
+            exit::exit(1);
           }
           if !self.no_newline && is_text_mime(selected_mime.as_str()) {
             write_stdout(b"\n");
@@ -285,13 +286,17 @@ impl EventHandler for State {
     if sender == self.device_id {
       return self.handle_device_event(cx, &msg);
     }
-    if sender == self.building_id
-      && msg.header.opcode == zwlr_data_control_offer_v1::event::OFFER
-      && self.building_mime_len < MAX_MIME_TYPES
-    {
-      let mime_str = msg.args().str()?;
-      self.building_mimes[self.building_mime_len] = MimeType::from(mime_str);
-      self.building_mime_len += 1;
+    if sender == self.building_id && msg.header.opcode == zwlr_data_control_offer_v1::event::OFFER {
+      let Some(mime) = to_mime_type(msg.args().str()?) else {
+        write_stderr("[rustclip]: ignoring offered mime type longer than 127 bytes\n");
+        return Ok(());
+      };
+      if self.building_mime_len < MAX_MIME_TYPES {
+        self.building_mimes[self.building_mime_len] = mime;
+        self.building_mime_len += 1;
+      } else {
+        write_stderr("[rustclip]: ignoring offered mime types past the first 128\n");
+      }
     }
     Ok(())
   }
@@ -305,7 +310,7 @@ impl EventHandler for State {
 fn fetch_offer(cx: &Ctx<'_>, offer_id: u32, mime: &MimeType) -> Result<OwnedFd, AppError> {
   let (read_fd, write_fd) = pipe_with(PipeFlags::CLOEXEC).syserr("pipe")?;
 
-  let mut w = Writer::<192>::new(offer_id, zwlr_data_control_offer_v1::request::RECEIVE);
+  let mut w = Writer::<140>::new(offer_id, zwlr_data_control_offer_v1::request::RECEIVE);
   w.str(mime.as_str());
   cx.send(w.finish()?, &[write_fd.as_fd()])?;
 
@@ -358,7 +363,7 @@ fn run_with_stdin(
     type_var.push("CLIPBOARD_TYPE=").push(mime_type);
 
     let parent_envp = get_envp();
-    let mut child_envp = [ptr::null::<c_char>(); 256];
+    let mut child_envp = [ptr::null::<c_char>(); 1024];
     let mut count = 0;
 
     if !parent_envp.is_null() {
@@ -371,6 +376,10 @@ fn run_with_stdin(
           count += 1;
         }
         cur = unsafe { cur.add(1) };
+      }
+      // dont run the command with part of the environment missing
+      if !unsafe { *cur }.is_null() {
+        exit::die("[rustclip]: too many environment variables\n");
       }
     }
 

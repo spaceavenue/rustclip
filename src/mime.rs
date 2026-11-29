@@ -39,6 +39,13 @@ pub const MAX_MIME_TYPES: usize = 128;
 
 pub type MimeType = StringOnStack<MAX_MIME_LEN>;
 
+/// Copy `mime` into a [`MimeType`], or `None` if it does not fit.
+#[must_use]
+pub fn to_mime_type(mime: &str) -> Option<MimeType> {
+  let copy = MimeType::from(mime);
+  (copy.len() == mime.len()).then_some(copy)
+}
+
 /// Generic plain text formats offered by wl-copy by default or alongside text MIME types.
 pub const GENERIC_TEXT_OFFERS: [&str; 5] = [
   "text/plain",
@@ -113,16 +120,20 @@ pub fn sniff_mime(buf: &[u8]) -> Option<&'static str> {
 
 /// Return the path of the file linked to a file descriptor.
 #[must_use]
-pub fn path_for_fd<Fd: AsFd>(fd: Fd) -> Option<StringOnStack<256>> {
+pub fn path_for_fd<Fd: AsFd>(fd: Fd) -> Option<StringOnStack<4096>> {
   let mut proc_path = StringOnStack::<64>::new();
   proc_path
     .push("/proc/self/fd/")
     .push(fd.as_fd().as_raw_fd());
 
-  let mut buf = [0u8; 256];
+  let mut buf = [0u8; 4096];
   let n = readlinkat_raw(CWD, proc_path.as_c_str(), &mut buf).ok()?;
+  // path may have been truncated
+  if n == buf.len() {
+    return None;
+  }
   let s = str::from_utf8(&buf[..n]).ok()?;
-  let mut res = StringOnStack::<256>::new();
+  let mut res = StringOnStack::<4096>::new();
   res.push(s);
   Some(res)
 }
@@ -271,7 +282,7 @@ fn query_file_for_fd(fd: &OwnedFd) -> Option<MimeType> {
     return None;
   }
 
-  Some(MimeType::from(trimmed))
+  to_mime_type(trimmed)
 }
 
 #[derive(Default)]

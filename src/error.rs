@@ -11,7 +11,7 @@ pub fn write_wire_diagnostic(prefix: &str, err: &WireError) {
   match err {
     WireError::Sys(e) => write_sys_diagnostic(prefix, e),
     WireError::Protocol(p) => {
-      let mut s = StringOnStack::<128>::new();
+      let mut s = StringOnStack::<256>::new();
       s.push(prefix)
         .push(" wayland protocol error: object ")
         .push(p.object_id)
@@ -42,10 +42,10 @@ pub fn write_wire_diagnostic(prefix: &str, err: &WireError) {
         wllib::wire::MessageError::Truncated => write_stderr("truncated message\n"),
         wllib::wire::MessageError::BadString => write_stderr("malformed string argument\n"),
         wllib::wire::MessageError::TrailingData => {
-          write_stderr("unconsumed trailing message bytes\n")
+          write_stderr("unconsumed trailing message bytes\n");
         }
         wllib::wire::MessageError::Overflow => write_stderr("message writer buffer overflow\n"),
-      };
+      }
     }
     WireError::MessageTooLarge => {
       write_stderr(prefix);

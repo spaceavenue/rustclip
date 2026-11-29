@@ -6,9 +6,10 @@ use core::ffi::{c_char, c_int};
 
 use rustclip::cli::{Arg, ArgParser, get_args_iter};
 use rustclip::error::{AppError, write_wire_diagnostic};
+use rustclip::exit::die;
 use rustclip::fmt_lite::StringOnStack;
 use rustclip::io::{write_fd, write_stderr};
-use rustclip::mime::{self, GENERIC_TEXT_OFFERS, MimeType, infer_from_fd};
+use rustclip::mime::{self, GENERIC_TEXT_OFFERS, MimeType, infer_from_fd, to_mime_type};
 use rustclip::state::Global;
 use rustclip::syscall::{Fork, fork};
 use rustix::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
@@ -73,7 +74,7 @@ fn offer<const N: usize>(
   source_id: u32,
   mime: &str,
 ) -> Result<(), WireError> {
-  let mut w = Writer::<192>::new(source_id, zwlr_data_control_source_v1::request::OFFER);
+  let mut w = Writer::<140>::new(source_id, zwlr_data_control_source_v1::request::OFFER);
   w.str(mime);
   conn.send(w.finish()?, &[])
 }
@@ -90,7 +91,7 @@ fn setup<const N: usize>(
   let manager_id = state.global.manager_id;
 
   let source_id = conn.alloc_id()?;
-  let mut w = Writer::<16>::new(
+  let mut w = Writer::<12>::new(
     manager_id,
     zwlr_data_control_manager_v1::request::CREATE_DATA_SOURCE,
   );
@@ -116,7 +117,7 @@ fn setup<const N: usize>(
   } else {
     zwlr_data_control_device_v1::request::SET_SELECTION
   };
-  let mut w = Writer::<16>::new(device_id, set_selection_opcode);
+  let mut w = Writer::<12>::new(device_id, set_selection_opcode);
   w.u32(source_id);
   conn.send(w.finish()?, &[])?;
 
@@ -159,7 +160,10 @@ pub unsafe extern "C" fn main(argc: isize, argv: *const *mut c_char) -> c_int {
       Arg::Short('n') | Arg::Long("trim-newline") => trim_newline = true,
       Arg::Short('f') | Arg::Long("foreground") => foreground = true,
       Arg::Short('t') | Arg::Long("type") => {
-        wanted_mime = parser.next_val().map(MimeType::from);
+        wanted_mime = parser.next_val().map(|val| {
+          to_mime_type(val)
+            .unwrap_or_else(|| die("[wl-copy]: mime type too long (max 127 bytes)\n"))
+        });
       }
       Arg::Value(val) => {
         if let Err(e) = write_args_to_fd(&memfd, val, is_stdin) {
@@ -252,10 +256,10 @@ fn trim_trailing_newline(fd: &OwnedFd) {
   if let Ok(1) = read(fd, &mut last_byte)
     && last_byte[0] == b'\n'
   {
-    let Ok(_) = ftruncate(fd, size - 1) else {
+    let Ok(()) = ftruncate(fd, size - 1) else {
       return;
     };
-  };
+  }
 }
 
 /// writes data from `source_fd` to `target_fd`

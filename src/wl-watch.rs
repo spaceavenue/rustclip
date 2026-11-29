@@ -6,8 +6,9 @@ use core::ffi::{c_char, c_int};
 
 use rustclip::cli::{Arg, ArgParser, get_args_iter};
 use rustclip::error::write_wire_diagnostic;
+use rustclip::exit::die;
 use rustclip::io::write_stderr;
-use rustclip::mime::MimeType;
+use rustclip::mime::{MimeType, to_mime_type};
 use rustclip::state::{Action, State};
 use rustclip::syscall::signal::{SIG_IGN, SIGCHLD, signal};
 use wllib::dispatch::dispatch_once;
@@ -28,11 +29,14 @@ pub unsafe extern "C" fn main(argc: isize, argv: *const *mut c_char) -> c_int {
   let mut parser = ArgParser::new(args_iter);
   while let Some(arg) = parser.next_arg() {
     match arg {
-      Arg::Short('p') | Arg::Long("use-primary") | Arg::Long("primary") => {
+      Arg::Short('p') | Arg::Long("use-primary" | "primary") => {
         use_primary = true;
       }
       Arg::Short('t') | Arg::Long("type") => {
-        wanted_mime = parser.next_val().map(MimeType::from);
+        wanted_mime = parser.next_val().map(|val| {
+          to_mime_type(val)
+            .unwrap_or_else(|| die("[wl-watch]: mime type too long (max 127 bytes)\n"))
+        });
       }
       Arg::Value(val) => {
         for i in 1..argc as usize {

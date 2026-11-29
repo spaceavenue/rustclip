@@ -6,8 +6,9 @@ use core::ffi::{c_char, c_int};
 
 use rustclip::cli::{Arg, ArgParser, get_args_iter};
 use rustclip::error::write_wire_diagnostic;
+use rustclip::exit::die;
 use rustclip::io::write_stderr;
-use rustclip::mime::{self, MimeType};
+use rustclip::mime::{self, MimeType, to_mime_type};
 use rustclip::state::{Action, State};
 use rustix::stdio;
 use wllib::dispatch::dispatch_once;
@@ -24,11 +25,14 @@ pub unsafe extern "C" fn main(argc: isize, argv: *const *mut c_char) -> c_int {
   let mut parser = ArgParser::new(args_iter);
   while let Some(arg) = parser.next_arg() {
     match arg {
-      Arg::Short('p') | Arg::Long("use-primary") | Arg::Long("primary") => use_primary = true,
+      Arg::Short('p') | Arg::Long("use-primary" | "primary") => use_primary = true,
       Arg::Short('l') | Arg::Long("list-types") => list_types = true,
       Arg::Short('n') | Arg::Long("no-newline") => no_newline = true,
       Arg::Short('t') | Arg::Long("type") => {
-        wanted_mime = parser.next_val().map(MimeType::from);
+        wanted_mime = parser.next_val().map(|val| {
+          to_mime_type(val)
+            .unwrap_or_else(|| die("[wl-paste]: mime type too long (max 127 bytes)\n"))
+        });
       }
       _ => (),
     }

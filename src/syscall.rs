@@ -7,7 +7,7 @@ use core::ptr;
 
 use rustix::io::Errno;
 
-use crate::env::{get_env, get_envp};
+use crate::env::{EnvLookup, get_env, get_envp};
 use crate::fmt_lite::StringOnStack;
 
 const SYS_FORK: usize = 57;
@@ -43,24 +43,31 @@ unsafe fn search_path_and_exec(
     return unsafe { execve(path, argv, envp) };
   }
 
-  let mut path_buf = StringOnStack::<512>::new();
-  let has_path = get_env("PATH", &mut path_buf);
-  let path_str = if has_path {
-    path_buf.as_str()
-  } else {
-    "/usr/bin:/bin"
+  let mut path_buf = StringOnStack::<4096>::new();
+  let path_str = match get_env("PATH", &mut path_buf) {
+    EnvLookup::Found => path_buf.as_str(),
+    EnvLookup::Missing => "/usr/bin:/bin",
+    EnvLookup::TooLong => return Errno::TOOBIG,
   };
+  let name = cstr.to_str().unwrap_or("");
 
   let mut last_err = Errno::NOENT;
 
   for dir in path_str.split(':') {
     let dir = if dir.is_empty() { "." } else { dir };
-    let mut candidate = StringOnStack::<256>::new();
+    let mut candidate = StringOnStack::<512>::new();
     candidate.push(dir);
     if !candidate.ends_with('/') {
       candidate.push("/");
     }
-    candidate.push(cstr.to_str().unwrap_or(""));
+    candidate.push(name);
+    // never exec a truncated path
+    if candidate.len() != dir.len() + usize::from(!dir.ends_with('/')) + name.len() {
+      if last_err == Errno::NOENT {
+        last_err = Errno::NAMETOOLONG;
+      }
+      continue;
+    }
 
     let err = unsafe { execve(candidate.as_c_str().as_ptr(), argv, envp) };
     if err == Errno::ACCESS {
@@ -103,6 +110,7 @@ pub fn fork() -> Result<Fork, Errno> {
 /// # SAFETY:
 /// `path` must point to a null-terminated C string.
 /// `argv` and `envp` must point to null-terminated arrays of null-terminated string pointers.
+#[must_use]
 pub unsafe fn execve(
   path: *const c_char,
   argv: *const *const c_char,
@@ -134,6 +142,7 @@ pub unsafe fn execve(
 /// # Safety
 /// `path` must point to a null-terminated C string.
 /// `argv` must point to a null-terminated array of null-terminated string pointers.
+#[must_use]
 pub unsafe fn execvp(path: *const c_char, argv: *const *const c_char) -> Errno {
   unsafe { search_path_and_exec(path, argv, get_envp()) }
 }
@@ -144,6 +153,7 @@ pub unsafe fn execvp(path: *const c_char, argv: *const *const c_char) -> Errno {
 /// # Safety
 /// `path` must point to a null-terminated C string.
 /// `argv` must point to a null-terminated array of null-terminated string pointers.
+#[must_use]
 pub unsafe fn execvpe(
   path: *const c_char,
   argv: *const *const c_char,
@@ -224,6 +234,7 @@ pub mod signal {
 
   impl KernelSigaction {
     /// Construct a generic signal action.
+    #[must_use]
     pub fn new(handler: usize, flags: usize) -> Self {
       #[cfg(target_arch = "x86_64")]
       let (sa_flags, sa_restorer) = if handler == SIG_DFL || handler == SIG_IGN {
@@ -271,6 +282,6 @@ pub mod signal {
   /// Wrapper for sigaction call with `SA_RESTART` set.
   pub unsafe fn signal(sig: i32, handler: usize) -> Result<(), Errno> {
     let act = KernelSigaction::new(handler, SA_RESTART);
-    unsafe { sigaction(sig, &act, ptr::null_mut()) }
+    unsafe { sigaction(sig, &raw const act, ptr::null_mut()) }
   }
 }
