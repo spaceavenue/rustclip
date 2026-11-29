@@ -1,11 +1,11 @@
-[build]
-target = "x86_64-unknown-linux-musl"
-
 [unstable]
 build-std = ["core", "panic_abort", "compiler_builtins"]
 build-std-features = ["optimize_for_size", "compiler-builtins-mem"]
 
-[target.x86_64-unknown-linux-musl]
+[build]
+target = "x86_64-unknown-linux-gnu"
+
+[target.x86_64-unknown-linux-gnu]
 rustflags = [
     "-C", "relocation-model=static",
     "-C", "force-unwind-tables=no",
