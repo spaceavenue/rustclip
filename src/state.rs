@@ -23,6 +23,7 @@ use crate::io::{write_fd, write_stderr, write_stdout};
 use crate::mime::{
   MAX_MIME_TYPES, MimeType, classify_offer_types, is_text_mime, mime_type_to_request, to_mime_type,
 };
+use crate::signal::{SIG_DFL, SIGCHLD, signal};
 use crate::syscall::{Fork, execvpe, fork};
 
 const MANAGER_VERSION: u32 = 2;
@@ -172,13 +173,23 @@ impl State {
       self.building_mime_len = 0;
       return Ok(());
     }
-    let is_target_event = if self.use_primary {
-      opcode == zwlr_data_control_device_v1::event::PRIMARY_SELECTION
-    } else {
-      opcode == zwlr_data_control_device_v1::event::SELECTION
+    let is_primary = match opcode {
+      zwlr_data_control_device_v1::event::SELECTION => false,
+      zwlr_data_control_device_v1::event::PRIMARY_SELECTION => true,
+      _ => return Ok(()),
     };
-    if is_target_event {
-      self.handle_selection(cx, args.u32()?);
+    let offer_id = args.u32()?;
+    if is_primary == self.use_primary {
+      self.handle_selection(cx, offer_id);
+    }
+    // each selection event names a fresh offer which we're done with now, whether it was used or
+    // not. a `receive` sent above is processed before this.
+    if offer_id != 0 {
+      let mut w = Writer::<8>::new(offer_id, zwlr_data_control_offer_v1::request::DESTROY);
+      cx.send(w.finish()?, &[])?;
+      if offer_id == self.building_id {
+        self.building_id = 0;
+      }
     }
     Ok(())
   }
@@ -355,6 +366,8 @@ fn run_with_stdin(
   };
   if let Fork::Child = fork_res {
     let _ = dup2_stdin(read_fd);
+    // wl-watch ignores SIGCHLD, which would otherwise be inherited across exec
+    let _ = unsafe { signal(SIGCHLD, SIG_DFL) };
 
     let mut state_var = StringOnStack::<32>::new();
     state_var.push("CLIPBOARD_STATE=").push(state);
@@ -395,9 +408,7 @@ fn run_with_stdin(
 
     child_envp[count] = ptr::null();
 
-    unsafe {
-      execvpe((*argv).cast_const(), argv.cast(), child_envp.as_ptr());
-    }
+    let _ = unsafe { execvpe((*argv).cast_const(), argv.cast(), child_envp.as_ptr()) };
 
     // only reached if exec itself failed
     exit::exit(1);

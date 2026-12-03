@@ -45,6 +45,7 @@ pub fn write_wire_diagnostic(prefix: &str, err: &WireError) {
           write_stderr("unconsumed trailing message bytes\n");
         }
         wllib::wire::MessageError::Overflow => write_stderr("message writer buffer overflow\n"),
+        wllib::wire::MessageError::MissingFd => write_stderr("missing file descriptor\n"),
       }
     }
     WireError::MessageTooLarge => {

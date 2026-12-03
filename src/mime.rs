@@ -241,9 +241,7 @@ fn query_file_for_fd(fd: &OwnedFd) -> Option<MimeType> {
         core::ptr::null(),
       ];
 
-      unsafe {
-        execvp(argv[0], argv.as_ptr());
-      }
+      let _ = unsafe { execvp(argv[0], argv.as_ptr()) };
       // only reached if execvp() fails
       exit::exit(1);
     }

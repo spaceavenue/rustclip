@@ -69,7 +69,7 @@ dependencies = [
 [[package]]
 name = "wllib"
 version = "0.1.0"
-source = "git+https://github.com/spaceavenue/wllib.git#3ca7f3559ee331d9f402e7075ee71966a1f5ebd8"
+source = "git+https://github.com/spaceavenue/wllib.git#734d18744adae9829daff03696d15ab17ff8bbb9"
 dependencies = [
  "rustix",
 ]

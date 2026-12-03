@@ -11,11 +11,12 @@ use rustclip::fmt_lite::StringOnStack;
 use rustclip::io::{write_fd, write_stderr};
 use rustclip::mime::{self, GENERIC_TEXT_OFFERS, MimeType, infer_from_fd, to_mime_type};
 use rustclip::state::Global;
+use rustclip::syscall::signal::{SIG_IGN, SIGPIPE, signal};
 use rustclip::syscall::{Fork, fork};
-use rustix::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
-use rustix::fs::{MemfdFlags, SeekFrom, ftruncate, memfd_create, seek};
+use rustix::fd::{AsFd, AsRawFd, BorrowedFd, IntoRawFd, OwnedFd};
+use rustix::fs::{MemfdFlags, Mode, OFlags, SeekFrom, ftruncate, memfd_create, open, seek};
 use rustix::io::read;
-use rustix::stdio::stdin;
+use rustix::stdio::{dup2_stderr, dup2_stdin, dup2_stdout, stdin};
 use wllib::dispatch::{EventHandler, dispatch_once};
 use wllib::error::{SysError, SysResultExt, WireError};
 use wllib::protocols::{
@@ -123,7 +124,10 @@ fn setup<const N: usize>(
 
   if !foreground {
     return match fork().syserr("fork")? {
-      Fork::Child => Ok(true),
+      Fork::Child => {
+        detach_stdio()?;
+        Ok(true)
+      }
       Fork::Parent(_) => Ok(false),
     };
   }
@@ -140,6 +144,17 @@ pub unsafe extern "C" fn main(argc: isize, argv: *const *mut c_char) -> c_int {
   let mut is_stdin = true;
 
   if argc <= 0 || argv.is_null() {
+    return 1;
+  }
+
+  if let Err(e) = reserve_stdio() {
+    e.write_diagnostic();
+    return 1;
+  }
+
+  // a paste client closing its pipe early must not kill us, the write fails with EPIPE instead
+  if let Err(e) = unsafe { signal(SIGPIPE, SIG_IGN) } {
+    AppError::Sys(SysError::from_errno("sigaction", e)).write_diagnostic();
     return 1;
   }
 
@@ -242,6 +257,33 @@ pub unsafe extern "C" fn main(argc: isize, argv: *const *mut c_char) -> c_int {
     }
   }
   0
+}
+
+fn open_devnull() -> Result<OwnedFd, AppError> {
+  Ok(open(c"/dev/null", OFlags::RDWR, Mode::empty()).syserr("open")?)
+}
+
+/// opens `/dev/null` over any of stdin/stdout/stderr that was closed by our parent, so that no fd
+/// we create later can land there and be clobbered by `detach_stdio`.
+fn reserve_stdio() -> Result<(), AppError> {
+  loop {
+    let fd = open_devnull()?;
+    if fd.as_raw_fd() > 2 {
+      return Ok(());
+    }
+    // deliberately left open for the lifetime of the process
+    let _ = fd.into_raw_fd();
+  }
+}
+
+/// points stdin/stdout/stderr at `/dev/null`, so that whoever is reading our output gets EOF once
+/// the parent exits.
+fn detach_stdio() -> Result<(), AppError> {
+  let devnull = open_devnull()?;
+  dup2_stdin(&devnull).syserr("dup2")?;
+  dup2_stdout(&devnull).syserr("dup2")?;
+  dup2_stderr(&devnull).syserr("dup2")?;
+  Ok(())
 }
 
 /// trims a single trailing '\n' in the given fd.
